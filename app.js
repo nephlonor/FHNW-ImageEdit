@@ -1,5 +1,5 @@
 /* FHNW ImageEditor
- * GPT Image 2.5 (Sunburst) und Nano Banana 2.1 über die fal.ai Queue-API.
+ * GPT Image 2.5 (Sunburst), Nano Banana 2.1 und Nano Banana 3 über die fal.ai Queue-API.
  * Reine Client-App: der API-Key bleibt im Browser des Studierenden. */
 
 (function () {
@@ -40,6 +40,18 @@
     // Anfrage einmal ohne ihn neu raus, und er bleibt für diese Sitzung weg.
     var gptRelaxedScreening = true;
     var NANO_LABEL = 'Nano Banana 2.1';
+
+    // Nano Banana 3 (Google, seit 2026-12-08) als drittes Modell: dieselbe
+    // Schnittstelle wie 2.1 (Seitenverhältnisse, 2K/4K, rot markiertes Inpaint),
+    // dazu ein transparenter Hintergrund. Intern 'nano3'; 'nano' bleibt 2.1.
+    var NANO3_MODEL_ID = 'google/nano-banana-3/edit';
+    var NANO3_TEXT_MODEL_ID = 'google/nano-banana-3';
+    var NANO3_QUEUE_URL = 'https://queue.fal.run/' + NANO3_MODEL_ID;
+    var NANO3_TEXT_QUEUE_URL = 'https://queue.fal.run/' + NANO3_TEXT_MODEL_ID;
+    var NANO3_LABEL = 'Nano Banana 3';
+    // Ob fal safety_tolerance bei Nano Banana 3 annimmt, ist nicht
+    // dokumentiert; lehnt es den Parameter ab, bleibt er für die Sitzung weg.
+    var nano3Safety = true;
     var MODEL_STORAGE = 'fhnw.imageeditor.model';
 
     var KEY_STORAGE = 'fhnw.imageeditor.key';
@@ -1009,14 +1021,26 @@
     try {
         currentRatio = localStorage.getItem(RATIO_STORAGE) || 'auto';
         currentTier = localStorage.getItem(TIER_STORAGE) || '2K';
-        if (localStorage.getItem(MODEL_STORAGE) === 'nano') currentModel = 'nano';
+        var savedModel = localStorage.getItem(MODEL_STORAGE);
+        if (savedModel === 'nano' || savedModel === 'nano3') currentModel = savedModel;
     } catch (e) { /* egal */ }
     if (!TIER_PX[currentTier]) currentTier = '2K';
 
-    function isNano() { return currentModel === 'nano'; }
+    // Beide Nano-Banana-Modelle: kein Qualitätsregler, Auflösung 2K/4K.
+    function isGoogle(model) { return model === 'nano' || model === 'nano3'; }
+    function isNano() { return isGoogle(currentModel); }
+    // Transparenter Hintergrund: GPT Image und Nano Banana 3.
+    function canTransparent(model) { return model === 'gpt' || model === 'nano3'; }
+    function modelLabel(model) { return model === 'nano3' ? NANO3_LABEL : model === 'nano' ? NANO_LABEL : 'GPT Image'; }
+    function nanoEndpoint(model, text) {
+        if (model === 'nano3') return text ? NANO3_TEXT_QUEUE_URL : NANO3_QUEUE_URL;
+        return text ? NANO_TEXT_QUEUE_URL : NANO_QUEUE_URL;
+    }
 
+    // Nano Banana 3 kennt dieselben Seitenverhältnisse wie 2.1.
     function ratiosFor(model) {
-        return RATIOS.filter(function (r) { return !r.only || r.only === model; });
+        var fam = isGoogle(model) ? 'nano' : model;
+        return RATIOS.filter(function (r) { return !r.only || r.only === fam; });
     }
 
     function fillRatios() {
@@ -1136,6 +1160,7 @@
     // unterscheidet und trotzdem nicht als API-Name dasteht.
     function qualityLabel(value) {
         if (value === 'nano') return NANO_LABEL;
+        if (value === 'nano3') return NANO3_LABEL;
         var i = QUALITY_STEPS.indexOf(value);
         return i < 0 ? '' : QUALITY_LABELS[i];
     }
@@ -1150,9 +1175,9 @@
         // Im Inpaint-Modus folgt die Ausgabe zwingend dem Basisbild, und das
         // Zusammensetzen füllt transparente Stellen wieder – beides ohne Wahl.
         $('#formatCard').classList.toggle('hidden', mode === 'inpaint');
-        // Nano Banana: weder Qualitätsstufe noch transparenter Hintergrund.
+        // Nano Banana: keine Qualitätsstufe; transparenter Hintergrund nur bei 3.
         $('#qualityCard').classList.toggle('hidden', isNano());
-        $('#bgTransparentLabel').classList.toggle('hidden', isNano());
+        $('#bgTransparentLabel').classList.toggle('hidden', !canTransparent(currentModel));
         $$('.seg-btn', modelSeg).forEach(function (b) {
             b.classList.toggle('is-active', b.dataset.model === currentModel);
         });
@@ -1210,7 +1235,7 @@
 
     $$('.seg-btn', modelSeg).forEach(function (b) {
         b.addEventListener('click', function () {
-            currentModel = b.dataset.model === 'nano' ? 'nano' : 'gpt';
+            currentModel = isGoogle(b.dataset.model) ? b.dataset.model : 'gpt';
             try { localStorage.setItem(MODEL_STORAGE, currentModel); } catch (e) {}
             fillRatios();
             try { localStorage.setItem(RATIO_STORAGE, currentRatio); } catch (e) {}
@@ -1281,6 +1306,7 @@
             if (!body && txt) msg += ' – ' + txt.slice(0, 200);
             var err = new Error(msg);
             err.status = res.status;
+            err.body = body;
             err.contentPolicy = isContentPolicy(body) ||
                 /safety system|content checker|content policy|moderation/i.test(msg);
             return err;
@@ -1302,10 +1328,30 @@
     // lockerere Prüfung bittet, einmal ohne diesen Wunsch neu senden. Fehler
     // beim Generieren selbst (z. B. eine Ablehnung durch die Inhaltsprüfung)
     // kommen erst später und lösen keinen zweiten Versuch aus.
+    // Feld, das fal in einer Validierungsantwort beanstandet
+    // ({detail: [{loc: ['body', 'feld'], …}]}), sonst null.
+    function rejectedField(err) {
+        var d = err && err.body && err.body.detail;
+        if (!Array.isArray(d)) return null;
+        for (var i = 0; i < d.length; i++) {
+            var loc = d[i] && d[i].loc;
+            if (Array.isArray(loc) && loc.length) return String(loc[loc.length - 1]);
+        }
+        return null;
+    }
+
     function submitWithFallback(payload, key, endpoint) {
         return falSubmit(payload, key, endpoint).catch(function (err) {
             var rejected = err && !err.contentPolicy &&
                 (err.status === 400 || err.status === 403 || err.status === 422);
+            // Nano Banana 3: safety_tolerance abgelehnt – ohne ihn neu senden.
+            if (rejected && endpoint && endpoint.indexOf(NANO3_TEXT_MODEL_ID) >= 0 &&
+                    'safety_tolerance' in payload && rejectedField(err) === 'safety_tolerance') {
+                console.warn('fal hat safety_tolerance bei Nano Banana 3 abgelehnt – Anfrage geht ohne den Parameter neu raus.');
+                var r3 = {};
+                Object.keys(payload).forEach(function (k) { if (k !== 'safety_tolerance') r3[k] = payload[k]; });
+                return falSubmit(r3, key, endpoint).then(function (h) { nano3Safety = false; return h; });
+            }
             if (!rejected || payload.enable_safety_checker !== false) throw err;
             console.warn('fal hat enable_safety_checker=false abgelehnt (' + err.message + ') – Anfrage geht ohne den Parameter neu raus.');
             var retry = {};
@@ -1362,7 +1408,7 @@
         var head = el('div', 'job-head');
         head.appendChild(el('span', 'job-badge', modeLabel(spec.mode)));
         head.appendChild(el('span', null, spec.formatLabel));
-        if (spec.model === 'nano') head.appendChild(el('span', 'job-quality', NANO_LABEL));
+        if (isGoogle(spec.model)) head.appendChild(el('span', 'job-quality', modelLabel(spec.model)));
         else if (qualityLabel(spec.quality)) head.appendChild(el('span', 'job-quality', qualityLabel(spec.quality)));
         var spacer = el('span', 'job-spacer');
         head.appendChild(spacer);
@@ -1454,7 +1500,7 @@
     // Längere Kante, die angefordert wurde – 0, wenn das Modell sie wählt.
     function expectedEdge(spec) {
         if (spec.imageSize && spec.imageSize.width) return Math.max(spec.imageSize.width, spec.imageSize.height);
-        if (spec.model === 'nano') return TIER_PX[spec.tier] || 0;
+        if (isGoogle(spec.model)) return TIER_PX[spec.tier] || 0;
         return 0;
     }
 
@@ -1842,7 +1888,7 @@
             tier: currentTier,
             model: currentModel,
             quality: isNano() ? null : (QUALITY_STEPS[currentQuality] || QUALITY_STEPS[0]),
-            transparent: !isNano() && mode === 'edit' && $('#bgTransparent').checked
+            transparent: canTransparent(currentModel) && mode === 'edit' && $('#bgTransparent').checked
         };
 
         if (mode === 'inpaint') {
@@ -1852,7 +1898,7 @@
             spec.apiPrompt = inpaintPrompt(promptText, refs.length);
             spec.imageSize = 'auto';
             spec.formatLabel = resultW + ' × ' + resultH + ' px';
-            if (isNano()) spec.endpoint = NANO_QUEUE_URL;
+            if (isNano()) spec.endpoint = nanoEndpoint(currentModel, false);
             spec.composite = true;
             spec.inpaint = {
                 // Zusammengesetzt wird über die verlustfreie Quelle, nicht über
@@ -1868,7 +1914,7 @@
             spec.mode = 'text';
             spec.images = [];
             if (isNano()) {
-                spec.endpoint = NANO_TEXT_QUEUE_URL;
+                spec.endpoint = nanoEndpoint(currentModel, true);
                 spec.formatLabel = ratioEntry(currentRatio).label || currentRatio;
                 spec.formatLabel += ' · ' + currentTier;
             } else {
@@ -1880,7 +1926,7 @@
         } else {
             spec.images = refs.map(function (r) { return r.dataUrl; });
             if (isNano()) {
-                spec.endpoint = NANO_QUEUE_URL;
+                spec.endpoint = nanoEndpoint(currentModel, false);
                 spec.formatLabel = (ratioEntry(currentRatio).label || currentRatio) + ' · ' + currentTier;
             } else {
                 var d = dimsFor(currentRatio, currentTier);
@@ -1934,7 +1980,7 @@
         });
 
         var payload;
-        if (spec.model === 'nano') {
+        if (isGoogle(spec.model)) {
             payload = {
                 prompt: spec.apiPrompt || spec.prompt,
                 // Inpaint: Ausgabe folgt dem Basisbild; ist das Ergebnis grösser
@@ -1947,6 +1993,11 @@
                 num_images: 1,
                 output_format: REQ_FORMAT
             };
+            if (spec.model === 'nano3') {
+                if (!nano3Safety) delete payload.safety_tolerance;
+                // Transparenz braucht PNG – REQ_FORMAT ist 'png'.
+                if (spec.transparent) payload.background = 'transparent';
+            }
         } else {
             payload = {
                 prompt: spec.apiPrompt || spec.prompt,
@@ -2012,7 +2063,7 @@
                 mode: spec.mode,
                 prompt: spec.prompt,
                 format: spec.formatLabel,
-                quality: spec.model === 'nano' ? 'nano' : spec.quality,
+                quality: isGoogle(spec.model) ? spec.model : spec.quality,
                 dataUrl: out.dataUrl || out.remote
             };
             showResult(ui, spec, out, record.id);

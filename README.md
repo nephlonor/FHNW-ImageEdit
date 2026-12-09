@@ -1,7 +1,8 @@
 # FHNW ImageEditor
 
 Bildeditor für Studierende der FHNW – läuft vollständig im Browser und spricht
-**GPT Image 2.5 (Sunburst)** über die [fal.ai](https://fal.ai) Queue-API an.
+**GPT Image 2.5 (Sunburst)**, **Nano Banana 2.1** und **Nano Banana 3** über die
+[fal.ai](https://fal.ai) Queue-API an.
 
 **Live:** https://nephlonor.github.io/FHNW-ImageEdit/
 
@@ -86,12 +87,18 @@ nötigen Daten werden für die 12 neuesten Einträge aufbewahrt.
 
 ## Modell
 
-Oben lässt sich zwischen **GPT Image** und **Nano Banana 2.1** umschalten
-(`google/nano-banana-2.1/edit` bzw. `google/nano-banana-2.1` ohne Eingabebild).
-Bei Nano Banana gilt: nur 2K und 4K, `safety_tolerance` fest auf 6 (am wenigsten
-streng), kein Qualitätsregler, kein transparenter Hintergrund. Die Formatliste
-passt sich an (z. B. 1:8, 1:4, 4:1, 8:1 statt 1:3, 9:21, 1:2, 2:1, 3:1). Inpaint
-funktioniert mit beiden Modellen gleich.
+Oben lässt sich zwischen **GPT Image**, **Nano Banana 2.1**
+(`google/nano-banana-2.1/edit` bzw. `google/nano-banana-2.1` ohne Eingabebild)
+und **Nano Banana 3** (`google/nano-banana-3/edit` bzw. `google/nano-banana-3`)
+umschalten. Bei Nano Banana gilt: nur 2K und 4K, `safety_tolerance` fest auf 6
+(am wenigsten streng), kein Qualitätsregler. Die Formatliste passt sich an
+(z. B. 1:8, 1:4, 4:1, 8:1 statt 1:3, 9:21, 1:2, 2:1, 3:1). Inpaint funktioniert
+mit allen Modellen gleich.
+
+Nano Banana 3 kann zusätzlich einen **transparenten Hintergrund**
+(`background: "transparent"`, PNG). Lehnt fal `safety_tolerance` bei Nano
+Banana 3 ab, geht die Anfrage einmal ohne ihn neu raus, und er bleibt für den
+Rest der Sitzung weg.
 
 GPT-Image-Anfragen schicken `enable_safety_checker: false` mit. fal lockert die
 Inhaltsprüfung damit nur für freigeschaltete Konten („Authorized callers may set
@@ -128,7 +135,8 @@ bleibt, wie er ist.
   Bild dazukommt.
 * **AUTO** überlässt Format und Auflösung dem Modell (`image_size: "auto"`).
   Weiterhin wählbar, aber nicht mehr die Vorgabe, sobald ein Bild da ist.
-* **Transparenter Hintergrund** sendet `background: "transparent"`.
+* **Transparenter Hintergrund** sendet `background: "transparent"` (GPT Image
+  und Nano Banana 3).
 * Im Inpaint-Modus entfallen diese Optionen: die Ausgabe folgt dem Basisbild,
   und das Zusammensetzen legt das Original hinter das Ergebnis.
 
