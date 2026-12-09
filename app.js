@@ -1313,6 +1313,19 @@
         });
     }
 
+    // 75 → „1:15 min“, 42 → „42 s“
+    function fmtDuration(secs) {
+        secs = Math.max(0, Math.round(secs));
+        if (secs < 60) return secs + ' s';
+        var s = secs % 60;
+        return Math.floor(secs / 60) + ':' + (s < 10 ? '0' : '') + s + ' min';
+    }
+
+    // Ab dieser Wartezeit auf Position 0 sagt die Statuszeile, dass fal die
+    // Anfrage noch nicht gestartet hat – vor ihr steht nichts mehr, sie wartet
+    // auf einen freien Platz im fal-Konto oder auf Kapazität beim Modell.
+    var LONG_QUEUE_SECS = 20;
+
     function falSubmit(payload, key, endpoint) {
         return fetch(endpoint || QUEUE_URL, {
             method: 'POST',
@@ -1369,7 +1382,9 @@
         function step() {
             if (state.cancelled) throw new Error('__cancelled__');
             if (Date.now() > deadline) throw new Error('Zeitüberschreitung – die Anfrage hat zu lange gedauert.');
-            return fetch(statusUrl, { headers: { 'Authorization': 'Key ' + key } })
+            // no-store: jede Abfrage muss den aktuellen Stand von fal holen,
+            // nie eine zwischengespeicherte „IN_QUEUE“-Antwort.
+            return fetch(statusUrl, { cache: 'no-store', headers: { 'Authorization': 'Key ' + key } })
                 .then(function (res) {
                     if (res.status === 429) return sleep(3000).then(step);
                     if (!res.ok) return readError(res).then(function (e) { throw e; });
@@ -1384,7 +1399,7 @@
     }
 
     function falResult(responseUrl, key) {
-        return fetch(responseUrl, { headers: { 'Authorization': 'Key ' + key } })
+        return fetch(responseUrl, { cache: 'no-store', headers: { 'Authorization': 'Key ' + key } })
             .then(function (res) {
                 if (!res.ok) return readError(res).then(function (e) { throw e; });
                 return res.json();
@@ -1422,6 +1437,10 @@
         bar.appendChild(el('span'));
         card.appendChild(bar);
 
+        var hint = el('p', 'job-hint');
+        hint.hidden = true;
+        card.appendChild(hint);
+
         var actions = el('div', 'job-actions');
         card.appendChild(actions);
 
@@ -1444,6 +1463,7 @@
         return {
             card: card,
             setStatus: function (t) { status.textContent = t; },
+            setHint: function (t) { hint.textContent = t || ''; hint.hidden = !t; },
             // Was tatsächlich zurückkam – kleiner als angefordert wird markiert.
             setSize: function (text, short) {
                 var s = el('span', 'job-size' + (short ? ' is-short' : ''), text);
@@ -1455,6 +1475,7 @@
             fail: function (msg) {
                 card.classList.add('is-error');
                 bar.remove();
+                hint.hidden = true;
                 status.textContent = 'Fehler';
                 card.insertBefore(el('p', 'job-error', msg), actions);
                 makeDismissible();
@@ -1967,6 +1988,30 @@
         return n;
     }
 
+    // Wie lange fal die Anfrage hat warten lassen und wie lange das Modell
+    // gebraucht hat. Ohne IN_PROGRESS-Meldung (zu kurz für das Polling) zählt
+    // alles bis COMPLETED als Wartezeit plus Generierung zusammen.
+    function timingParts(t) {
+        var send = (t.accepted - t.submitted) / 1000;
+        if (!t.running) return { send: send, queue: null, run: (t.done - t.accepted) / 1000 };
+        return { send: send, queue: (t.running - t.accepted) / 1000, run: (t.done - t.running) / 1000 };
+    }
+
+    function timingText(t) {
+        var p = timingParts(t);
+        if (p.queue === null || p.queue < LONG_QUEUE_SECS) {
+            return 'Fertig · ' + fmtDuration((t.done - t.submitted) / 1000);
+        }
+        return 'Fertig · ' + fmtDuration(p.queue) + ' gewartet, ' + fmtDuration(p.run) + ' generiert';
+    }
+
+    function timingLog(t) {
+        var p = timingParts(t);
+        return 'Senden ' + p.send.toFixed(1) + ' s, ' +
+            (p.queue === null ? 'Warteschlange + Generierung ' + p.run.toFixed(1) + ' s'
+                : 'Warteschlange ' + p.queue.toFixed(1) + ' s, Generierung ' + p.run.toFixed(1) + ' s');
+    }
+
     function runJob(spec, key) {
         var ui = createJobCard(spec);
         var state = { cancelled: false };
@@ -1974,6 +2019,7 @@
         var cancelBtn = addAction(ui.actions, 'Abbrechen', function () {
             state.cancelled = true;
             ui.stopBar();
+            ui.setHint(null);
             ui.setStatus('Abgebrochen');
             ui.dismissible();
             cancelBtn.remove();
@@ -2012,21 +2058,40 @@
         if (spec.mode !== 'text') payload.image_urls = spec.images;
 
         var handle = null;
+        // Zeitpunkte: angenommen (Antwort auf das Absenden), läuft (erste
+        // Statusmeldung ausser IN_QUEUE), fertig (COMPLETED).
+        var timing = { submitted: started, accepted: 0, running: 0, done: 0 };
 
         submitWithFallback(payload, key, spec.endpoint).then(function (h) {
             handle = h;
             if (state.cancelled) { falCancel(h.cancel_url, key); throw new Error('__cancelled__'); }
+            timing.accepted = Date.now();
             ui.setStatus('In der Warteschlange …');
             return falPoll(h.status_url, key, function (s) {
-                var secs = Math.round((Date.now() - started) / 1000);
+                var now = Date.now();
+                var secs = Math.round((now - started) / 1000);
                 if (s.status === 'IN_QUEUE') {
-                    var pos = (typeof s.queue_position === 'number') ? ' (Position ' + s.queue_position + ')' : '';
-                    ui.setStatus('In der Warteschlange' + pos + ' · ' + secs + ' s');
+                    var waited = (now - timing.accepted) / 1000;
+                    if (s.queue_position === 0 && waited >= LONG_QUEUE_SECS) {
+                        ui.setStatus('Wartet bei fal auf einen freien Platz · ' + fmtDuration(waited));
+                        ui.setHint('fal hat die Anfrage angenommen, aber noch nicht gestartet. Vor ihr ' +
+                            'steht nichts mehr: Sie wartet auf einen freien Platz im fal-Konto ' +
+                            '(Limit gleichzeitiger Anfragen) oder auf freie Kapazität beim Modell.');
+                    } else {
+                        var pos = (typeof s.queue_position === 'number') ? ' (Position ' + s.queue_position + ')' : '';
+                        ui.setStatus('In der Warteschlange' + pos + ' · ' + secs + ' s');
+                    }
                 } else {
+                    if (!timing.running) { timing.running = now; ui.setHint(null); }
                     ui.setStatus('Wird generiert … ' + secs + ' s');
                 }
             }, state);
         }).then(function () {
+            timing.done = Date.now();
+            ui.setHint(null);
+            ui.statusText = timingText(timing);
+            console.info('[fal] ' + modelLabel(spec.model) + ': ' + timingLog(timing) +
+                (handle && handle.request_id ? ' · request_id ' + handle.request_id : ''));
             ui.setStatus('Ergebnis wird geladen …');
             return falResult(handle.response_url, key);
         }).then(function (data) {
