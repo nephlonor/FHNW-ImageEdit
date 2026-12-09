@@ -17,7 +17,7 @@ Nano-Banana-3-Tools in FHNW einbauen (ohne „Split into layers“). Beim SVG so
 # Offen
 - fal-Schema der Tools nur aus einer Drittquelle (aus fals API generiert); fal.ai war gesperrt. Erster echter Lauf je Tool prüfen.
 - Ob fal das SVG mit CORS ausliefert, ist nicht geprüft. Sonst zeigt die Karte die fal-URL direkt, ohne Zählung und xlink-Korrektur.
-- Wirkung des Vektor-Zusatzes im Prompt auf echte Ergebnisse nicht geprüft.
+- SVG live geprüft (2026-12-09): laut Nutzer jetzt in Ordnung. Ob die Karte über den CORS-Weg oder die direkte fal-URL lief, ist nicht bekannt.
 - Preise (laut Drittquelle, fal): ca. $0.04 (1K), $0.059 (2K), $0.133 (4K), $0.40 (8K) pro Ausgabebild, beim Freistellen pro Objekt; nicht in der App angezeigt.
 
 ---
