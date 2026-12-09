@@ -122,6 +122,24 @@ Format, das Nano Banana nicht kennt (z. B. 2:1), wird zum nächstliegenden
 (16:9); AUTO ohne Eingabebild bleibt wie bei GPT 3:2. Der Modell-Schalter oben
 bleibt, wie er ist.
 
+## NB3 Tools
+
+Der Tab **NB3 Tools** läuft immer mit Nano Banana 3, egal welches Modell oben
+gewählt ist. Endpunkte unter `google/nano-banana-3/`:
+
+| Tool | Endpunkt | Eingabe | Grösse |
+|---|---|---|---|
+| Hochskalieren | `upsample` | erstes Bild (Original bis 4K statt der 2K-Arbeitskopie) | 2K / 4K / 8K (8K braucht ein Bild ab etwa 2K, ohne Transparenz als JPEG) |
+| Freistellen | `segment` | erstes Bild; Prompt = Objekte, mit Komma getrennt (max. 10), leer = Hauptmotiv | 2K / 4K, `placement: original` |
+| SVG | `svg-layering` | Referenzbilder optional; ohne Bild Prompt nötig, dann mit Seitenverhältnis | 1K / 2K |
+
+Beim SVG zeigt die Karte die SVG-Datei selbst, nicht fals Vorschau. Die App
+ergänzt `xlink:href` neben jedem `href` (Illustrator und andere Programme lesen
+eingebettete Bilder nur so) und width/height aus der viewBox, und hängt an den
+Prompt die Bitte um echte Vektorgrafik ohne eingebettete Rasterbilder. Die
+Karte zählt Formen, Texte und eingebettete Bilder. fals Vorschau dient als PNG-Download,
+Vorschaubild im Verlauf und Quelle für „Als Quellbild übernehmen“.
+
 ## Format
 
 * **Festes Seitenverhältnis** – von 1:3 bis 3:1 (1:3, 9:21, 1:2, 9:16, 2:3, 3:4,

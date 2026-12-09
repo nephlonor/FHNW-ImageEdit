@@ -6,7 +6,7 @@
 <title>FHNW ImageEditor</title>
 <meta name="theme-color" content="#0c0c0c">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="styles.css?v=20261209b">
+<link rel="stylesheet" href="styles.css?v=20261209c">
 </head>
 <body>
 
@@ -30,6 +30,7 @@
     <nav class="tabs" role="tablist" aria-label="Modus">
         <button class="tab is-active" id="tabEdit" role="tab" aria-selected="true" data-mode="edit">Edit</button>
         <button class="tab" id="tabInpaint" role="tab" aria-selected="false" data-mode="inpaint">Inpaint</button>
+        <button class="tab" id="tabTools" role="tab" aria-selected="false" data-mode="tools">NB3 Tools</button>
     </nav>
 
     <section class="card hidden" id="inpaintSection">
@@ -61,6 +62,18 @@
         </div>
     </section>
 
+    <section class="card hidden" id="toolsCard">
+        <div class="seg tool-seg" id="toolSeg" role="group" aria-label="Tool">
+            <button class="seg-btn is-active" type="button" data-tool="upscale">Hochskalieren</button>
+            <button class="seg-btn" type="button" data-tool="cutout">Freistellen</button>
+            <button class="seg-btn" type="button" data-tool="svg">SVG</button>
+        </div>
+        <p class="tool-hint" id="toolHint"></p>
+        <div class="format-row tool-row">
+            <select id="toolRatio" aria-label="Seitenverhältnis"></select>
+            <div class="seg" id="toolTierSeg" role="group" aria-label="Grösse"></div>
+        </div>
+    </section>
     <section class="card">
         <label class="btn btn-primary btn-block" for="imageUpload" id="uploadLabel">Referenzbilder</label>
         <input type="file" id="imageUpload" accept="image/*" multiple hidden>
@@ -116,7 +129,7 @@
 <div class="wrap api-slot" id="apiSlotBottom"></div>
 
 <footer class="site-footer">
-    <div class="wrap">ImageEdit by Florian Bertram / FHNW 2026 · v2.10</div>
+    <div class="wrap">ImageEdit by Florian Bertram / FHNW 2026 · v2.11</div>
 </footer>
 
 <template id="apiPanelTemplate">
@@ -172,6 +185,6 @@
     </div>
 </div>
 
-<script src="app.js?v=20261209b"></script>
+<script src="app.js?v=20261209c"></script>
 </body>
 </html>

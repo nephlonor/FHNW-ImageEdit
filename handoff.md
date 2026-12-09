@@ -2,6 +2,28 @@ MODELL: opus
 STATUS: DONE
 PUSH: ja
 
+# Ziel (2026-12-09, dritte Aufgabe)
+Nano-Banana-3-Tools in FHNW einbauen (ohne „Split into layers“). Beim SVG soll das SVG selbst angezeigt werden.
+
+# Erledigt
+- Tab „NB3 Tools“ (`data-mode="tools"`): Hochskalieren (`upsample`, 2K/4K/8K), Freistellen (`segment`, 2K/4K, Objekte aus dem Prompt), SVG (`svg-layering`, 1K/2K). Immer NB3; Modellwahl, Format und Qualität sind im Tab ausgeblendet. Tool, Grössen und SVG-Seitenverhältnis bleiben gespeichert (`fhnw.imageeditor.tool`).
+- Gemeinsamer Ablauf Absenden/Status/Ergebnis in `falJob()` (Generierung und Tools).
+- Hochskalieren/Freistellen schicken das Original (bis 4K) statt der 2K-Kopie. 8K: Prüfung auf ≥ ~2K vorab, ohne Transparenz als JPEG.
+- SVG wie in NanoBanana b65: Karte zeigt die SVG-Datei, `svgCompat()` ergänzt `xmlns:xlink`/`xlink:href` und width/height, Prompt-Zusatz „true vector artwork … no embedded raster images“, Zählung Formen/Texte/Bilder. fals `preview_image` für PNG-Download, Verlaufs-Vorschaubild und „Als Quellbild übernehmen“. SVG-Einträge im Verlauf ohne „Als Quelle“/„Inpaint“.
+- 422 auf `safety_tolerance` gilt auch für die Tools (einmal ohne neu senden).
+- Footer v2.11, Asset-Version `?v=20261209c`.
+- Playwright (gemockte fal-Queue + CDN): Tools 32/32, Warteschlange 13/13, NB3 14/14.
+
+# Offen
+- fal-Schema der Tools nur aus einer Drittquelle (aus fals API generiert); fal.ai war gesperrt. Erster echter Lauf je Tool prüfen.
+- Ob fal das SVG mit CORS ausliefert, ist nicht geprüft. Sonst zeigt die Karte die fal-URL direkt, ohne Zählung und xlink-Korrektur.
+- Wirkung des Vektor-Zusatzes im Prompt auf echte Ergebnisse nicht geprüft.
+- Preise (laut Drittquelle, fal): ca. $0.04 (1K), $0.059 (2K), $0.133 (4K), $0.40 (8K) pro Ausgabebild, beim Freistellen pro Objekt; nicht in der App angezeigt.
+
+---
+
+# Vorherige Aufgabe (Warteschlange)
+
 # Ziel (2026-12-09, zweite Aufgabe)
 Jede Generation stand 2–3 min auf „In der Warteschlange (Position 0)“, auch ohne Referenzbild. Ursache finden und beheben.
 
