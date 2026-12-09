@@ -591,6 +591,15 @@ input[type="range"] {
     margin-top: 12px;
 }
 
+.job-hint {
+    margin: 10px 0 0;
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: #a8a8a8;
+}
+
+.job-hint[hidden] { display: none; }
+
 .job-bar span {
     display: block;
     height: 100%;
