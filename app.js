@@ -54,6 +54,53 @@
     var nano3Safety = true;
     var MODEL_STORAGE = 'fhnw.imageeditor.model';
 
+    // Nano Banana 3 Tools (Tab „NB3 Tools“), immer Nano Banana 3, unabhängig
+    // vom gewählten Modell. Felder laut fals Schema (über eine Drittquelle
+    // geprüft, fal.ai war beim Bauen nicht erreichbar).
+    var NANO3_TOOL_BASE = 'https://queue.fal.run/google/nano-banana-3/';
+    var TOOL_STORAGE = 'fhnw.imageeditor.tool';
+    var UP8_MIN_EDGE = 1800;   // 8K braucht ein Eingabebild ab etwa 2K
+    var NANO3_TOOLS = {
+        upscale: {
+            label: 'Hochskalieren', path: 'upsample', needsImage: true,
+            tiers: ['2K', '4K', '8K'], tier: '4K',
+            hint: 'Rechnet das erste Bild hoch. Bildaufbau und Seitenverhältnis bleiben. ' +
+                '8K braucht ein Bild ab etwa 2K. Kein Prompt nötig.',
+            placeholder: 'Kein Prompt nötig'
+        },
+        cutout: {
+            label: 'Freistellen', path: 'segment', needsImage: true,
+            tiers: ['2K', '4K'], tier: '2K',
+            hint: 'Schneidet aus dem ersten Bild aus, was im Prompt steht (mehrere mit Komma ' +
+                'trennen, höchstens 10) – als PNG mit transparentem Hintergrund an der ' +
+                'Originalposition. Leerer Prompt: das Hauptmotiv.',
+            placeholder: 'Was freistellen? z. B. Person, Fahrrad (leer = Hauptmotiv)'
+        },
+        svg: {
+            label: 'SVG', path: 'svg-layering', needsImage: false,
+            tiers: ['1K', '2K'], tier: '1K',
+            hint: 'Baut ein bearbeitbares SVG aus Vektorformen, Ebenen und echtem Text. Mit Bild ' +
+                'wird es nachgebaut, ohne Bild entsteht es aus dem Prompt. Text in ' +
+                'Anführungszeichen kommt als echter Text.',
+            placeholder: 'Beschreibung (leer = Bild als SVG nachbauen)'
+        }
+    };
+    var CUTOUT_PROMPT = 'Extract the main subject.';
+    var SVG_PROMPT = 'Recreate this image as an editable layered SVG with live text.';
+    // Ohne diesen Zusatz packt das Modell den Grossteil des Bilds als
+    // eingebettete Rasterebenen ins SVG – kaum Vektorgrafik.
+    var SVG_VECTOR = 'Build it as true vector artwork: draw every element with SVG shapes and paths ' +
+        'in named layer groups, keep all text as live text, and do not embed raster images.';
+    var currentTool = 'upscale';
+    var toolTiers = {};
+    var toolRatio = '1:1';
+    try {
+        var storedTool = JSON.parse(localStorage.getItem(TOOL_STORAGE) || '{}');
+        if (NANO3_TOOLS[storedTool.tool]) currentTool = storedTool.tool;
+        if (storedTool.tiers && typeof storedTool.tiers === 'object') toolTiers = storedTool.tiers;
+        if (storedTool.ratio) toolRatio = storedTool.ratio;
+    } catch (e) { /* egal */ }
+
     var KEY_STORAGE = 'fhnw.imageeditor.key';
     var RATIO_STORAGE = 'fhnw.imageeditor.ratio';
     var TIER_STORAGE = 'fhnw.imageeditor.tier';
@@ -173,9 +220,9 @@
     // Transparenz als JPEG, mit Transparenz als PNG – sonst würde aus einer
     // freigestellten Figur eine auf schwarzem Grund. Ein 4K-Ergebnis als PNG hat
     // schnell 15–20 MB und hat die Anfrage gesprengt.
-    function prepareRef(src) {
+    function prepareRef(src, maxEdge) {
         return loadImage(src).then(function (img) {
-            var scale = Math.min(1, MAX_INPUT_EDGE / Math.max(img.width, img.height));
+            var scale = Math.min(1, (maxEdge || MAX_INPUT_EDGE) / Math.max(img.width, img.height));
             if (scale === 1 && src.length < 1200000) {
                 return { dataUrl: src, w: img.width, h: img.height };
             }
@@ -290,7 +337,7 @@
     }
 
     function withExt(name, mime) {
-        var ext = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp' }[mime];
+        var ext = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp', 'image/svg+xml': '.svg' }[mime];
         return ext ? name.replace(/\.[a-z]+$/i, '') + ext : name;
     }
 
@@ -428,8 +475,8 @@
                 if (first && firstSrc !== baseOriginal) {
                     loadBase(firstSrc).catch(function (err) { console.warn(err); });
                 }
-            } else if (baseUrl) {
-                // Inpaint → Edit: Basisbild wird zum ersten Referenzbild, für die
+            } else if (mode === 'inpaint' && baseUrl) {
+                // Inpaint → Edit/Tools: Basisbild wird zum ersten Referenzbild, für die
                 // API in Arbeitsgrösse, das Original bleibt für den Rückweg.
                 if (refs.length >= MAX_REFS) refs.pop();
                 refs.unshift({ id: uid(), dataUrl: baseUrl, w: baseW, h: baseH, source: baseOriginal, name: 'Basisbild' });
@@ -467,7 +514,8 @@
             img.addEventListener('click', function () { openLightbox(item.dataUrl); });
             box.appendChild(img);
 
-            if (mode === 'edit' && i === 0) box.appendChild(el('span', 'badge', 'Basis'));
+            var firstIsBase = mode === 'edit' || (mode === 'tools' && NANO3_TOOLS[currentTool].needsImage);
+            if (firstIsBase && i === 0) box.appendChild(el('span', 'badge', 'Basis'));
 
             var rm = el('button', 'remove', '×');
             rm.type = 'button';
@@ -1166,6 +1214,10 @@
     }
 
     function modeLabel(m) {
+        if (m && m.indexOf('tool-') === 0) {
+            var t = NANO3_TOOLS[m.slice(5)];
+            return t ? t.label : 'Tool';
+        }
         if (m === 'inpaint') return 'Inpaint';
         if (m === 'text') return 'Text';
         return 'Edit';
@@ -1174,9 +1226,9 @@
     function updateFormatUI() {
         // Im Inpaint-Modus folgt die Ausgabe zwingend dem Basisbild, und das
         // Zusammensetzen füllt transparente Stellen wieder – beides ohne Wahl.
-        $('#formatCard').classList.toggle('hidden', mode === 'inpaint');
+        $('#formatCard').classList.toggle('hidden', mode === 'inpaint' || mode === 'tools');
         // Nano Banana: keine Qualitätsstufe; transparenter Hintergrund nur bei 3.
-        $('#qualityCard').classList.toggle('hidden', isNano());
+        $('#qualityCard').classList.toggle('hidden', isNano() || mode === 'tools');
         $('#bgTransparentLabel').classList.toggle('hidden', !canTransparent(currentModel));
         $$('.seg-btn', modelSeg).forEach(function (b) {
             b.classList.toggle('is-active', b.dataset.model === currentModel);
@@ -1188,6 +1240,393 @@
 
         $$('.seg-btn', tierSeg).forEach(function (b) {
             b.classList.toggle('is-active', b.dataset.tier === currentTier);
+        });
+        updateToolUI();
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Nano Banana 3 Tools                                                 */
+    /* ------------------------------------------------------------------ */
+
+    function toolTier() {
+        var t = NANO3_TOOLS[currentTool];
+        var v = toolTiers[currentTool];
+        return t.tiers.indexOf(v) >= 0 ? v : t.tier;
+    }
+
+    function saveToolState() {
+        try {
+            localStorage.setItem(TOOL_STORAGE, JSON.stringify({ tool: currentTool, tiers: toolTiers, ratio: toolRatio }));
+        } catch (e) { /* egal */ }
+    }
+
+    function updateToolUI() {
+        var on = mode === 'tools';
+        var t = NANO3_TOOLS[currentTool];
+        $('#toolsCard').classList.toggle('hidden', !on);
+        modelSeg.classList.toggle('hidden', on);
+        $$('.seg-btn', $('#toolSeg')).forEach(function (b) {
+            b.classList.toggle('is-active', b.dataset.tool === currentTool);
+        });
+        $('#toolHint').textContent = t.hint;
+        var tierBox = $('#toolTierSeg');
+        tierBox.innerHTML = '';
+        t.tiers.forEach(function (tier) {
+            var b = el('button', 'seg-btn' + (tier === toolTier() ? ' is-active' : ''), tier);
+            b.type = 'button';
+            b.dataset.tier = tier;
+            tierBox.appendChild(b);
+        });
+        // Seitenverhältnis nur für ein SVG ohne Bild – sonst folgt es dem Bild.
+        $('#toolRatio').classList.toggle('hidden', !(currentTool === 'svg' && !refs.length));
+        $('#prompt').placeholder = on ? t.placeholder : 'Prompt';
+        $('#genBtn').textContent = on ? 'Ausführen' : 'Generieren';
+        $('#uploadLabel').textContent = !on ? 'Referenzbilder' : t.needsImage ? 'Bild' : 'Referenzbilder (optional)';
+    }
+
+    (function initTools() {
+        var sel = $('#toolRatio');
+        ratiosFor('nano3').forEach(function (r) {
+            var o = document.createElement('option');
+            o.value = r.value;
+            o.textContent = r.label || r.value;
+            sel.appendChild(o);
+        });
+        if (!ratiosFor('nano3').some(function (r) { return r.value === toolRatio; })) toolRatio = '1:1';
+        sel.value = toolRatio;
+        sel.addEventListener('change', function () { toolRatio = sel.value; saveToolState(); });
+        $$('.seg-btn', $('#toolSeg')).forEach(function (b) {
+            b.addEventListener('click', function () {
+                currentTool = b.dataset.tool;
+                saveToolState();
+                renderPreviews();
+            });
+        });
+        $('#toolTierSeg').addEventListener('click', function (e) {
+            var b = e.target.closest('[data-tier]');
+            if (!b) return;
+            toolTiers[currentTool] = b.dataset.tier;
+            saveToolState();
+            updateToolUI();
+        });
+    })();
+
+    function cutoutObjects(text) {
+        return String(text || '').split(/[,;\n]+/).map(function (x) { return x.trim(); })
+            .filter(Boolean).slice(0, 10);
+    }
+
+    function toolSnapshot(promptText) {
+        var t = NANO3_TOOLS[currentTool];
+        var first = refs[0] || null;
+        if (t.needsImage && !first) throw new Error('Bitte zuerst ein Bild wählen.');
+        var tier = toolTier();
+        if (currentTool === 'upscale' && tier === '8K' && first && first.w && Math.max(first.w, first.h) < UP8_MIN_EDGE) {
+            throw new Error('8K braucht ein Bild ab etwa 2K (dieses hat ' + first.w + ' × ' + first.h +
+                ' px). Zuerst auf 4K hochskalieren.');
+        }
+        if (currentTool === 'svg' && !first && promptText.length < 3) {
+            throw new Error('Für ein SVG ohne Bild bitte im Prompt beschreiben, was es zeigen soll.');
+        }
+        return {
+            mode: 'tool-' + currentTool,
+            tool: currentTool,
+            prompt: promptText,
+            model: 'nano3',
+            tier: tier,
+            endpoint: NANO3_TOOL_BASE + t.path,
+            refs: currentTool === 'svg' ? refs.slice() : [first],
+            ratio: currentTool === 'svg' && !first ? toolRatio : 'auto',
+            formatLabel: t.label + ' · ' + tier
+        };
+    }
+
+    // Hochskalieren und Freistellen bekommen das Original statt der
+    // 2K-Arbeitskopie, solange es (bis 4K) in die Anfrage passt.
+    function toolInput(ref) {
+        var src = ref.source;
+        if (!src || src === ref.dataUrl) return Promise.resolve(ref.dataUrl);
+        return prepareRef(src, 4096).then(function (out) {
+            return approxBytes(out.dataUrl) > (MAX_PAYLOAD_MB - 1) * 1048576 ? ref.dataUrl : out.dataUrl;
+        }).catch(function () { return ref.dataUrl; });
+    }
+
+    function hasAlpha(src) {
+        if (/^data:image\/jpe?g/i.test(src)) return Promise.resolve(false);
+        return loadImage(src).then(function (img) {
+            var k = Math.min(1, 256 / Math.max(img.width, img.height));
+            var c = document.createElement('canvas');
+            c.width = Math.max(1, Math.round(img.width * k));
+            c.height = Math.max(1, Math.round(img.height * k));
+            var x = c.getContext('2d', { willReadFrequently: true });
+            x.drawImage(img, 0, 0, c.width, c.height);
+            var d = x.getImageData(0, 0, c.width, c.height).data;
+            releaseCanvas(c);
+            for (var i = 3; i < d.length; i += 4) { if (d[i] < 250) return true; }
+            return false;
+        }).catch(function () { return false; });
+    }
+
+    function toolPayload(spec, images, alpha) {
+        var p;
+        if (spec.tool === 'upscale') {
+            // 8K als PNG hat schnell 100 MB – ohne Transparenz als JPEG.
+            p = { image_urls: [images[0]], resolution: spec.tier,
+                output_format: spec.tier === '8K' && !alpha ? 'jpeg' : 'png' };
+        } else if (spec.tool === 'cutout') {
+            var objects = cutoutObjects(spec.prompt);
+            p = { image_url: images[0], placement: 'original', resolution: spec.tier };
+            if (objects.length) {
+                p.objects = objects;
+                if (objects.length > 1) p.thinking_level = 'high';
+            } else {
+                p.prompt = CUTOUT_PROMPT;
+            }
+        } else {
+            p = { prompt: (spec.prompt || SVG_PROMPT) + '\n\n' + SVG_VECTOR, aspect_ratio: spec.ratio, resolution: spec.tier };
+            if (images.length) p.image_urls = images;
+        }
+        if (nano3Safety) p.safety_tolerance = NANO_SAFETY;
+        return p;
+    }
+
+    /* SVG: Grösse, Verträglichkeit, Inhalt */
+
+    // Grösse aus width/height (px) des Wurzel-Tags, sonst aus der viewBox.
+    function svgSize(text) {
+        var head = (String(text).match(/<svg\b[^>]*>/i) || [''])[0];
+        function px(name) {
+            var m = head.match(new RegExp('\\s' + name + '\\s*=\\s*["\']\\s*([\\d.]+)\\s*(?:px)?\\s*["\']', 'i'));
+            return m ? parseFloat(m[1]) : 0;
+        }
+        var w = px('width'), h = px('height');
+        var sized = !!(w && h);
+        var vb = head.match(/viewBox\s*=\s*["']\s*[-\d.e]+[\s,]+[-\d.e]+[\s,]+([\d.e]+)[\s,]+([\d.e]+)/i);
+        if (!sized && vb) {
+            var vw = parseFloat(vb[1]), vh = parseFloat(vb[2]);
+            if (vw > 0 && vh > 0) {
+                if (w) h = w * vh / vw;
+                else if (h) w = h * vw / vh;
+                else { w = vw; h = vh; }
+            }
+        }
+        return { w: Math.round(w) || 1024, h: Math.round(h) || 1024, sized: sized };
+    }
+
+    // Das Modell schreibt SVG-2-`href` an eingebettete Bilder. Illustrator und
+    // andere Programme lesen nur `xlink:href` und lassen diese Ebenen weg –
+    // übrig bleiben ein paar Formen auf Weiss. Deshalb `xlink:href` (samt
+    // Namensraum) neben jedes `href`, und width/height, wo sie fehlen.
+    function svgCompat(text) {
+        var out = String(text);
+        var head = (out.match(/<svg\b[^>]*>/i) || [''])[0];
+        if (!head) return out;
+        var fixed = head;
+        if (!/\sxmlns:xlink\s*=/.test(head)) fixed = fixed.replace(/<svg\b/i, '<svg xmlns:xlink="http://www.w3.org/1999/xlink"');
+        if (!/\sxmlns\s*=/.test(head)) fixed = fixed.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+        var size = svgSize(head);
+        if (!size.sized) {
+            fixed = fixed.replace(/\s(width|height)\s*=\s*("[^"]*"|'[^']*')/gi, '')
+                .replace(/<svg\b/i, '<svg width="' + size.w + '" height="' + size.h + '"');
+        }
+        out = out.replace(head, fixed);
+        return out.replace(/<(image|use|feImage|textPath)\b[^>]*>/gi, function (tag) {
+            if (/\sxlink:href\s*=/.test(tag)) return tag;
+            var m = tag.match(/\shref\s*=\s*("[^"]*"|'[^']*')/);
+            return m ? tag.replace(m[0], m[0] + ' xlink:href=' + m[1]) : tag;
+        });
+    }
+
+    function svgStats(text) {
+        function n(re) { return (String(text).match(re) || []).length; }
+        return {
+            shapes: n(/<(path|rect|circle|ellipse|polygon|polyline|line)\b/gi),
+            texts: n(/<text\b/gi),
+            images: n(/<image\b/gi)
+        };
+    }
+
+    function svgInfoText(o) {
+        if (!o.stats) return 'SVG';
+        var s = o.stats;
+        return 'SVG · ' + o.w + ' × ' + o.h + ' · ' + s.shapes + (s.shapes === 1 ? ' Form' : ' Formen') +
+            ' · ' + s.texts + (s.texts === 1 ? ' Text' : ' Texte') +
+            ' · ' + s.images + (s.images === 1 ? ' eingebettetes Bild' : ' eingebettete Bilder');
+    }
+
+    function svgTextOf(url) {
+        var m = /^data:[^,]*?(;base64)?,/.exec(url);
+        if (m) {
+            var body = url.slice(m[0].length);
+            if (!m[1]) return Promise.resolve(decodeURIComponent(body));
+            var bin = atob(body);
+            var bytes = new Uint8Array(bin.length);
+            for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            return Promise.resolve(new TextDecoder().decode(bytes));
+        }
+        return fetch(url, { cache: 'no-store' }).then(function (r) {
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return r.text();
+        });
+    }
+
+    function loadSvg(url) {
+        return svgTextOf(url).then(function (text) {
+            var fixed = svgCompat(text);
+            var size = svgSize(fixed);
+            return blobToDataUrl(new Blob([fixed], { type: 'image/svg+xml' })).then(function (dataUrl) {
+                return { dataUrl: dataUrl, stats: svgStats(fixed), w: size.w, h: size.h };
+            });
+        });
+    }
+
+    // Antwort von fal → [{ dataUrl, remote, label, svg?, preview?, stats?, w?, h? }]
+    function toolOutputs(spec, data) {
+        var desc = data && data.description ? ' Antwort des Modells: ' + String(data.description).slice(0, 200) : '';
+        if (spec.tool === 'svg') {
+            if (!data || !data.svg || !data.svg.url) throw new Error('fal hat kein SVG zurückgegeben.' + desc);
+            var prev = data.preview_image && data.preview_image.url;
+            return Promise.all([
+                loadSvg(data.svg.url).catch(function (e) {
+                    console.warn('SVG liess sich nicht lesen:', e);
+                    return { dataUrl: null, stats: null, w: 0, h: 0 };
+                }),
+                prev ? toDataUrl(prev).catch(function () { return null; }) : null
+            ]).then(function (r) {
+                var o = r[0];
+                if (o.stats) console.info('[fal] SVG:', o.stats);
+                return [{ svg: true, dataUrl: o.dataUrl, remote: data.svg.url, preview: r[1], stats: o.stats, w: o.w, h: o.h, label: 'SVG' }];
+            });
+        }
+        var list = ((data && data.images) || []).filter(function (x) { return x && x.url; });
+        if (!list.length) throw new Error('Die API hat kein Bild zurückgegeben.' + desc);
+        if (spec.tool === 'upscale') list = list.slice(0, 1);
+        var objects = spec.tool === 'cutout' ? cutoutObjects(spec.prompt) : [];
+        return Promise.all(list.map(function (x, i) {
+            return toDataUrl(x.url).catch(function () { return null; }).then(function (dataUrl) {
+                var label = spec.tool === 'upscale' ? 'Hochskaliert · ' + spec.tier
+                    : (objects[i] || (list.length > 1 ? 'Objekt ' + (i + 1) : 'Freigestellt'));
+                return { dataUrl: dataUrl, remote: x.url, label: label };
+            });
+        }));
+    }
+
+    function showToolResult(ui, spec, outs) {
+        ui.stopBar();
+        ui.setStatus(ui.statusText || 'Fertig');
+        ui.dismissible();
+        var wrap = el('div', 'tool-results' + (outs.length > 1 ? ' is-multi' : ''));
+        outs.forEach(function (o) {
+            var fig = el('figure', 'tool-result');
+            var img = el('img', 'job-img is-alpha');
+            // SVG: die SVG-Datei selbst, nicht die Vorschau.
+            var shown = o.dataUrl || o.remote;
+            img.src = shown;
+            img.alt = o.label;
+            img.addEventListener('click', function () { openLightbox(shown); });
+            fig.appendChild(img);
+            var cap = el('figcaption', 'tool-cap');
+            if (outs.length > 1 || spec.tool === 'cutout') cap.appendChild(el('span', 'tool-label', o.label));
+            var size = el('span', 'tool-size');
+            cap.appendChild(size);
+            if (o.svg) size.textContent = svgInfoText(o);
+            else {
+                img.addEventListener('load', function onSize() {
+                    img.removeEventListener('load', onSize);
+                    if (img.naturalWidth) size.textContent = sizeText(img.naturalWidth, img.naturalHeight);
+                });
+            }
+            fig.appendChild(cap);
+            var acts = el('div', 'job-actions');
+            var name = 'fhnw-imageeditor-' + Date.now() + (o.svg ? '.svg' : '.png');
+            addAction(acts, o.svg ? 'SVG herunterladen' : 'Herunterladen', function () { download(shown, name); }, true);
+            if (o.svg && o.preview) {
+                addAction(acts, 'PNG herunterladen', function () { download(o.preview, name.replace(/\.svg$/, '.png')); });
+            }
+            // Weiterverwenden als Rasterbild – beim SVG über die Vorschau von fal.
+            var raster = o.svg ? o.preview : shown;
+            if (raster) {
+                addAction(acts, 'Als Quellbild übernehmen', function () { useAsSource(raster); });
+                if (!o.svg) addAction(acts, 'In Inpaint öffnen', function () { openInInpaint(raster); });
+            }
+            fig.appendChild(acts);
+            wrap.appendChild(fig);
+        });
+        ui.card.insertBefore(wrap, ui.actions);
+    }
+
+    function saveToolHistory(spec, outs) {
+        var base = Date.now();
+        return outs.reduce(function (chain, o, i) {
+            return chain.then(function () {
+                var data = o.dataUrl || o.remote;
+                if (!data) return;
+                return addHistory({
+                    id: uid(),
+                    ts: base + (outs.length - i),
+                    mode: spec.mode,
+                    prompt: spec.prompt || o.label,
+                    format: spec.formatLabel,
+                    quality: 'nano3',
+                    dataUrl: data,
+                    // Vorschaubild beim SVG aus fals Vorschau: Safari lässt die
+                    // eingebetteten Ebenen weg, wenn es ein SVG auf ein Canvas zeichnet.
+                    thumbSrc: o.svg ? o.preview : null,
+                    svg: !!o.svg
+                });
+            });
+        }, Promise.resolve());
+    }
+
+    function runToolJob(spec, key) {
+        var ui = createJobCard(spec);
+        var state = { cancelled: false };
+        var started = Date.now();
+        var cancelBtn = addAction(ui.actions, 'Abbrechen', function () {
+            state.cancelled = true;
+            ui.stopBar();
+            ui.setHint(null);
+            ui.setStatus('Abgebrochen');
+            ui.dismissible();
+            cancelBtn.remove();
+        });
+        ui.setStatus('Wird vorbereitet …');
+        var prep = spec.tool === 'svg'
+            ? Promise.resolve(spec.refs.map(function (r) { return r.dataUrl; }))
+            : toolInput(spec.refs[0]).then(function (u) { return [u]; });
+
+        prep.then(function (images) {
+            var bytes = images.reduce(function (sum, u) { return sum + approxBytes(u); }, 0);
+            if (bytes > MAX_PAYLOAD_MB * 1024 * 1024) {
+                throw new Error('Die gewählten Bilder sind zusammen zu gross (' + (bytes / 1048576).toFixed(1) +
+                    ' MB). Bitte weniger oder kleinere Bilder verwenden.');
+            }
+            var alphaCheck = spec.tool === 'upscale' && spec.tier === '8K' ? hasAlpha(images[0]) : Promise.resolve(false);
+            return alphaCheck.then(function (alpha) {
+                if (state.cancelled) throw new Error('__cancelled__');
+                ui.setStatus('Wird gesendet …');
+                return falJob(toolPayload(spec, images, alpha), key, spec.endpoint, ui, state, started,
+                    NANO3_LABEL + ' ' + NANO3_TOOLS[spec.tool].label);
+            });
+        }).then(function (data) {
+            return toolOutputs(spec, data);
+        }).then(function (outs) {
+            if (state.cancelled) return;
+            cancelBtn.remove();
+            showToolResult(ui, spec, outs);
+            return saveToolHistory(spec, outs);
+        }).catch(function (err) {
+            if (state.cancelled || err.message === '__cancelled__') {
+                if (state.handle) falCancel(state.handle.cancel_url, key);
+                return;
+            }
+            console.error(err);
+            ui.fail(err.message || String(err));
+            if (cancelBtn.parentNode) cancelBtn.remove();
+            addAction(ui.actions, 'Erneut versuchen', function () {
+                ui.card.remove();
+                runJob(spec, getKey());
+            }, true);
         });
     }
 
@@ -1902,6 +2341,7 @@
 
     // Zustand der Oberfläche einfrieren, damit parallele Jobs sich nicht stören.
     function snapshot(promptText) {
+        if (mode === 'tools') return toolSnapshot(promptText);
         var spec = {
             mode: mode,
             prompt: promptText,
@@ -2012,7 +2452,51 @@
                 : 'Warteschlange ' + p.queue.toFixed(1) + ' s, Generierung ' + p.run.toFixed(1) + ' s');
     }
 
+    // Absenden, Status abfragen, Ergebnis holen – für Generierungen und Tools.
+    // Zeigt den Stand in der Job-Karte und merkt sich den Handle in
+    // state.handle (fürs Abbrechen). Liefert die Antwort von fal.
+    function falJob(payload, key, endpoint, ui, state, started, label) {
+        // Zeitpunkte: angenommen (Antwort auf das Absenden), läuft (erste
+        // Statusmeldung ausser IN_QUEUE), fertig (COMPLETED).
+        var timing = { submitted: started, accepted: 0, running: 0, done: 0 };
+
+        return submitWithFallback(payload, key, endpoint).then(function (h) {
+            state.handle = h;
+            if (state.cancelled) { falCancel(h.cancel_url, key); throw new Error('__cancelled__'); }
+            timing.accepted = Date.now();
+            ui.setStatus('In der Warteschlange …');
+            return falPoll(h.status_url, key, function (s) {
+                var now = Date.now();
+                var secs = Math.round((now - started) / 1000);
+                if (s.status === 'IN_QUEUE') {
+                    var waited = (now - timing.accepted) / 1000;
+                    if (s.queue_position === 0 && waited >= LONG_QUEUE_SECS) {
+                        ui.setStatus('Wartet bei fal auf einen freien Platz · ' + fmtDuration(waited));
+                        ui.setHint('fal hat die Anfrage angenommen, aber noch nicht gestartet. Vor ihr ' +
+                            'steht nichts mehr: Sie wartet auf einen freien Platz im fal-Konto ' +
+                            '(Limit gleichzeitiger Anfragen) oder auf freie Kapazität beim Modell.');
+                    } else {
+                        var pos = (typeof s.queue_position === 'number') ? ' (Position ' + s.queue_position + ')' : '';
+                        ui.setStatus('In der Warteschlange' + pos + ' · ' + secs + ' s');
+                    }
+                } else {
+                    if (!timing.running) { timing.running = now; ui.setHint(null); }
+                    ui.setStatus('Wird generiert … ' + secs + ' s');
+                }
+            }, state);
+        }).then(function () {
+            timing.done = Date.now();
+            ui.setHint(null);
+            ui.statusText = timingText(timing);
+            console.info('[fal] ' + label + ': ' + timingLog(timing) +
+                (state.handle.request_id ? ' · request_id ' + state.handle.request_id : ''));
+            ui.setStatus('Ergebnis wird geladen …');
+            return falResult(state.handle.response_url, key);
+        });
+    }
+
     function runJob(spec, key) {
+        if (spec.tool) return runToolJob(spec, key);
         var ui = createJobCard(spec);
         var state = { cancelled: false };
         var started = Date.now();
@@ -2057,44 +2541,7 @@
         }
         if (spec.mode !== 'text') payload.image_urls = spec.images;
 
-        var handle = null;
-        // Zeitpunkte: angenommen (Antwort auf das Absenden), läuft (erste
-        // Statusmeldung ausser IN_QUEUE), fertig (COMPLETED).
-        var timing = { submitted: started, accepted: 0, running: 0, done: 0 };
-
-        submitWithFallback(payload, key, spec.endpoint).then(function (h) {
-            handle = h;
-            if (state.cancelled) { falCancel(h.cancel_url, key); throw new Error('__cancelled__'); }
-            timing.accepted = Date.now();
-            ui.setStatus('In der Warteschlange …');
-            return falPoll(h.status_url, key, function (s) {
-                var now = Date.now();
-                var secs = Math.round((now - started) / 1000);
-                if (s.status === 'IN_QUEUE') {
-                    var waited = (now - timing.accepted) / 1000;
-                    if (s.queue_position === 0 && waited >= LONG_QUEUE_SECS) {
-                        ui.setStatus('Wartet bei fal auf einen freien Platz · ' + fmtDuration(waited));
-                        ui.setHint('fal hat die Anfrage angenommen, aber noch nicht gestartet. Vor ihr ' +
-                            'steht nichts mehr: Sie wartet auf einen freien Platz im fal-Konto ' +
-                            '(Limit gleichzeitiger Anfragen) oder auf freie Kapazität beim Modell.');
-                    } else {
-                        var pos = (typeof s.queue_position === 'number') ? ' (Position ' + s.queue_position + ')' : '';
-                        ui.setStatus('In der Warteschlange' + pos + ' · ' + secs + ' s');
-                    }
-                } else {
-                    if (!timing.running) { timing.running = now; ui.setHint(null); }
-                    ui.setStatus('Wird generiert … ' + secs + ' s');
-                }
-            }, state);
-        }).then(function () {
-            timing.done = Date.now();
-            ui.setHint(null);
-            ui.statusText = timingText(timing);
-            console.info('[fal] ' + modelLabel(spec.model) + ': ' + timingLog(timing) +
-                (handle && handle.request_id ? ' · request_id ' + handle.request_id : ''));
-            ui.setStatus('Ergebnis wird geladen …');
-            return falResult(handle.response_url, key);
-        }).then(function (data) {
+        falJob(payload, key, spec.endpoint, ui, state, started, modelLabel(spec.model)).then(function (data) {
             var images = (data && data.images) || [];
             if (!images.length || !images[0].url) throw new Error('Die API hat kein Bild zurückgegeben.');
             var remote = images[0].url;
@@ -2149,7 +2596,7 @@
             return addHistory(record);
         }).catch(function (err) {
             if (state.cancelled || err.message === '__cancelled__') {
-                if (handle) falCancel(handle.cancel_url, key);
+                if (state.handle) falCancel(state.handle.cancel_url, key);
                 return;
             }
             console.error(err);
@@ -2174,7 +2621,8 @@
         if (!key) return;
 
         var promptText = $('#prompt').value.trim();
-        if (!promptText) {
+        // Tools brauchen nicht immer einen Prompt (Hochskalieren nie).
+        if (!promptText && mode !== 'tools') {
             $('#prompt').focus();
             return;
         }
@@ -2270,13 +2718,14 @@
             // Ältere Fassungen haben bei einem Fehler das volle Bild als
             // Vorschau abgelegt – das gehört nicht in den leichten Store.
             thumb: thumb && thumb.length <= THUMB_MAX ? thumb : null,
-            hasTune: !!rec.tune
+            hasTune: !!rec.tune,
+            svg: !!rec.svg
         };
     }
 
     function addHistory(rec) {
         var dims = {};
-        return thumbnail(rec.dataUrl, 320, dims).then(function (thumb) {
+        return thumbnail(rec.thumbSrc || rec.dataUrl, 320, dims).then(function (thumb) {
             return run([ENTRIES, IMAGES, TUNES], 'readwrite', function (store) {
                 store(ENTRIES).put(entryOf(rec, thumb, dims));
                 store(IMAGES).put({ id: rec.id, dataUrl: rec.dataUrl });
@@ -2489,10 +2938,14 @@
                 if (item.w && item.h) meta.appendChild(histSize(item));
 
                 var acts = el('div', 'hist-actions');
-                var reuse = el('button', null, 'Als Quelle');
-                reuse.type = 'button';
-                reuse.addEventListener('click', function () { withImage(item, useAsSource); });
-                acts.appendChild(reuse);
+                // SVG-Einträge: als Rasterbild weiterverwenden geht aus der
+                // Job-Karte (über fals Vorschau), nicht aus dem Verlauf.
+                if (!item.svg) {
+                    var reuse = el('button', null, 'Als Quelle');
+                    reuse.type = 'button';
+                    reuse.addEventListener('click', function () { withImage(item, useAsSource); });
+                    acts.appendChild(reuse);
+                }
 
                 if (item.hasTune) {
                     var edit = el('button', null, 'Maske bearbeiten');
@@ -2508,10 +2961,12 @@
                     acts.appendChild(edit);
                 }
 
-                var inp = el('button', null, 'Inpaint');
-                inp.type = 'button';
-                inp.addEventListener('click', function () { withImage(item, openInInpaint); });
-                acts.appendChild(inp);
+                if (!item.svg) {
+                    var inp = el('button', null, 'Inpaint');
+                    inp.type = 'button';
+                    inp.addEventListener('click', function () { withImage(item, openInInpaint); });
+                    acts.appendChild(inp);
+                }
 
                 var del = el('button', null, 'Löschen');
                 del.type = 'button';
